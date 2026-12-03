@@ -495,7 +495,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         }
                         .show()
                 }
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 runOnUiThread {
                     Toast.makeText(this@MainActivity, "ค้นหาไม่สำเร็จ ตรวจสอบอินเทอร์เน็ต", Toast.LENGTH_SHORT).show()
                 }
@@ -523,60 +523,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 }
             } catch (_: Exception) { }
         }.start()
-    }
-                val response = conn.inputStream.bufferedReader().readText()
-                val jsonArray = JSONArray(response)
-
-                withContext(Dispatchers.Main) {
-                    if (jsonArray.length() == 0) {
-                        Toast.makeText(this@MainActivity, "ไม่พบสถานที่ดังกล่าว", Toast.LENGTH_SHORT).show()
-                        return@withContext
-                    }
-                    val names = Array(jsonArray.length()) { i ->
-                        jsonArray.getJSONObject(i).getString("display_name")
-                    }
-                    AlertDialog.Builder(this@MainActivity)
-                        .setTitle("เลือกสถานที่ที่ต้องการเพิ่ม")
-                        .setItems(names) { _, which ->
-                            val item = jsonArray.getJSONObject(which)
-                            val shortName = item.getString("display_name").split(",")[0]
-                            val lat = item.getDouble("lat")
-                            val lng = item.getDouble("lon")
-                            val isFirst = stops.isEmpty()
-                            addStop(DeliveryStop(name = shortName, lat = lat, lng = lng, isStart = isFirst))
-                            mapView.controller.animateTo(GeoPoint(lat, lng))
-                            searchInput.text.clear()
-                        }
-                        .show()
-                }
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(this@MainActivity, "ค้นหาไม่สำเร็จ ตรวจสอบอินเทอร์เน็ต", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-    }
-
-    private fun reverseGeocodeAsync(stop: DeliveryStop) {
-        lifecycleScope.launch(Dispatchers.IO) {
-            try {
-                val url = URL("https://nominatim.openstreetmap.org/reverse?format=json&lat=${stop.lat}&lon=${stop.lng}&zoom=18")
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    setRequestProperty("User-Agent", packageName)
-                    setRequestProperty("Accept-Language", "th")
-                }
-                val obj = JSONObject(conn.inputStream.bufferedReader().readText())
-                val displayName = obj.optString("display_name", "")
-                if (displayName.isNotEmpty()) {
-                    val shortName = displayName.split(",").take(2).joinToString(", ")
-                    withContext(Dispatchers.Main) {
-                        stop.name = if (stop.isStart) "จุดเริ่มต้น ($shortName)" else shortName
-                        saveStopsToStorage()
-                        renderAll()
-                    }
-                }
-            } catch (_: Exception) { }
-        }
     }
 
     private fun optimizeRoute() {
@@ -686,57 +632,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 }
             } catch (_: Exception) { }
         }.start()
-    }
-    private val navLocationListener = object : LocationListener {
-        override fun onLocationChanged(location: Location) {
-            if (!isNavigating) return
-            val target = stops.drop(1).firstOrNull { !it.completed } ?: run {
-                speakThai("คุณส่งครบทุกจุดหมายเรียบร้อยแล้ว")
-                stopInAppNavigation()
-                return
-            }
-
-            mapView.controller.animateTo(GeoPoint(location.latitude, location.longitude))
-            val distKm = haversineKm(location.latitude, location.longitude, target.lat, target.lng)
-
-            if (distKm <= 0.04) {
-                val msg = "ถึงจุดหมาย ${target.name} แล้วครับ"
-                navInstructionText.text = msg
-                if (lastSpokenInstruction != msg) {
-                    speakThai(msg)
-                    lastSpokenInstruction = msg
-                }
-                return
-            }
-
-            Thread {
-                try {
-                    val url = "https://router.project-osrm.org/route/v1/driving/${location.longitude},${location.latitude};${target.lng},${target.lat}?steps=true&overview=false"
-                    val json = JSONObject(URL(url).readText())
-                    if (json.getString("code") == "Ok") {
-                        val step = json.getJSONArray("routes").getJSONObject(0)
-                            .getJSONArray("legs").getJSONObject(0)
-                            .getJSONArray("steps").getJSONObject(0)
-                        val modifier = step.getJSONObject("maneuver").optString("modifier", "")
-                        val distMeters = step.getDouble("distance").roundToInt()
-                        val dirThai = when {
-                            modifier.contains("left") -> "เลี้ยวซ้าย"
-                            modifier.contains("right") -> "เลี้ยวขวา"
-                            modifier.contains("uturn") -> "กลับรถ"
-                            else -> "ตรงไปตามเส้นทาง"
-                        }
-                        val instruction = "อีก $distMeters เมตร $dirThai (เหลือ ${String.format("%.1f", distKm)} กม.)"
-                        runOnUiThread {
-                            navInstructionText.text = instruction
-                            if (distMeters <= 150 && lastSpokenInstruction != instruction) {
-                                speakThai(instruction)
-                                lastSpokenInstruction = instruction
-                            }
-                        }
-                    }
-                } catch (_: Exception) { }
-            }.start()
-        }
     }
 
     private fun renderAll() {
@@ -863,53 +758,55 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private val navLocationListener = LocationListener { location: Location ->
-        if (!isNavigating) return@LocationListener
-        val target = stops.drop(1).firstOrNull { !it.completed } ?: run {
-            speakThai("คุณส่งครบทุกจุดหมายเรียบร้อยแล้ว")
-            stopInAppNavigation()
-            return@LocationListener
-        }
-
-        mapView.controller.animateTo(GeoPoint(location.latitude, location.longitude))
-        val distKm = haversineKm(location.latitude, location.longitude, target.lat, target.lng)
-
-        if (distKm <= 0.04) {
-            val msg = "ถึงจุดหมาย ${target.name} แล้วครับ"
-            navInstructionText.text = msg
-            if (lastSpokenInstruction != msg) {
-                speakThai(msg)
-                lastSpokenInstruction = msg
+    private val navLocationListener = object : LocationListener {
+        override fun onLocationChanged(location: Location) {
+            if (!isNavigating) return
+            val target = stops.drop(1).firstOrNull { !it.completed } ?: run {
+                speakThai("คุณส่งครบทุกจุดหมายเรียบร้อยแล้ว")
+                stopInAppNavigation()
+                return
             }
-            return@LocationListener
-        }
 
-        lifecycleScope.launch(Dispatchers.IO) {
-            try {
-                val url = "https://router.project-osrm.org/route/v1/driving/${location.longitude},${location.latitude};${target.lng},${target.lat}?steps=true&overview=false"
-                val json = JSONObject(URL(url).readText())
-                if (json.getString("code") == "Ok") {
-                    val step = json.getJSONArray("routes").getJSONObject(0)
-                        .getJSONArray("legs").getJSONObject(0)
-                        .getJSONArray("steps").getJSONObject(0)
-                    val modifier = step.getJSONObject("maneuver").optString("modifier", "")
-                    val distMeters = step.getDouble("distance").roundToInt()
-                    val dirThai = when {
-                        modifier.contains("left") -> "เลี้ยวซ้าย"
-                        modifier.contains("right") -> "เลี้ยวขวา"
-                        modifier.contains("uturn") -> "กลับรถ"
-                        else -> "ตรงไปตามเส้นทาง"
-                    }
-                    val instruction = "อีก $distMeters เมตร $dirThai (เหลือ ${String.format("%.1f", distKm)} กม.)"
-                    withContext(Dispatchers.Main) {
-                        navInstructionText.text = instruction
-                        if (distMeters <= 150 && lastSpokenInstruction != instruction) {
-                            speakThai(instruction)
-                            lastSpokenInstruction = instruction
+            mapView.controller.animateTo(GeoPoint(location.latitude, location.longitude))
+            val distKm = haversineKm(location.latitude, location.longitude, target.lat, target.lng)
+
+            if (distKm <= 0.04) {
+                val msg = "ถึงจุดหมาย ${target.name} แล้วครับ"
+                navInstructionText.text = msg
+                if (lastSpokenInstruction != msg) {
+                    speakThai(msg)
+                    lastSpokenInstruction = msg
+                }
+                return
+            }
+
+            Thread {
+                try {
+                    val url = "https://router.project-osrm.org/route/v1/driving/${location.longitude},${location.latitude};${target.lng},${target.lat}?steps=true&overview=false"
+                    val json = JSONObject(URL(url).readText())
+                    if (json.getString("code") == "Ok") {
+                        val step = json.getJSONArray("routes").getJSONObject(0)
+                            .getJSONArray("legs").getJSONObject(0)
+                            .getJSONArray("steps").getJSONObject(0)
+                        val modifier = step.getJSONObject("maneuver").optString("modifier", "")
+                        val distMeters = step.getDouble("distance").roundToInt()
+                        val dirThai = when {
+                            modifier.contains("left") -> "เลี้ยวซ้าย"
+                            modifier.contains("right") -> "เลี้ยวขวา"
+                            modifier.contains("uturn") -> "กลับรถ"
+                            else -> "ตรงไปตามเส้นทาง"
+                        }
+                        val instruction = "อีก $distMeters เมตร $dirThai (เหลือ ${String.format("%.1f", distKm)} กม.)"
+                        runOnUiThread {
+                            navInstructionText.text = instruction
+                            if (distMeters <= 150 && lastSpokenInstruction != instruction) {
+                                speakThai(instruction)
+                                lastSpokenInstruction = instruction
+                            }
                         }
                     }
-                }
-            } catch (_: Exception) { }
+                } catch (_: Exception) { }
+            }.start()
         }
     }
 
